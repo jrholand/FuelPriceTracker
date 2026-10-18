@@ -102,6 +102,14 @@ function fetchHtml_(url) {
   throw lastErr;
 }
 
+// An error meaning AirNav lists no prices here, as opposed to a failed fetch. It isn't
+// alerted for airports that have never had a price, since many sell no fuel.
+function noPrices_(message) {
+  const e = new Error(message);
+  e.noPrices = true;
+  return e;
+}
+
 // Returns { prices: { 'fbo|fuel|service': {...} }, errors: [] } for an FBO or airport page URL.
 function fetchPrices_(url) {
   const isAirportPage = /\/airport\/[^/?#]+\/?(?:[?#].*)?$/i.test(url);
@@ -109,7 +117,7 @@ function fetchPrices_(url) {
   // AirNav answers an unknown ID with a generic page rather than an error.
   if (/<title>\s*AirNav:\s*Airport Information\s*</i.test(html)) throw new Error('Unknown airport ID; AirNav has no page for it');
   const fbos = isAirportPage ? fboBlocks_(html, url) : [{ name: '', link: url, gridPrices: {} }];
-  if (!fbos.length) throw new Error('No FBOs listed on this airport page');
+  if (!fbos.length) throw noPrices_('No FBOs listed on this airport page');
 
   const prices = {}, errors = [];
   let fetched = 0;
@@ -133,7 +141,7 @@ function fetchPrices_(url) {
     for (const p of Object.values(found)) prices[`${fbo}|${p.fuel}|${p.service}`] = { fbo, ...p };
   }
   if (!Object.keys(prices).length) {
-    throw new Error(errors[0] || 'No prices found; check the URL in row 1, or the page layout may have changed');
+    throw errors.length ? new Error(errors[0]) : noPrices_('No prices found; check the URL in B1, or the page layout may have changed');
   }
   return { prices, errors };
 }
@@ -188,6 +196,8 @@ function trackTab_(sheet, { url }, today) {
   try {
     ({ prices, errors } = fetchPrices_(url));
   } catch (e) {
+    // Never had a price and AirNav lists none: nothing to log or alert.
+    if (e.noPrices && !Object.keys(prev).length) return { note: 'no prices listed on AirNav' };
     error = e.message;
   }
 
@@ -207,10 +217,10 @@ function trackTab_(sheet, { url }, today) {
   if (rows.length) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HEADER.length).setValues(rows);
   console.log(`${sheet.getName()}: ${rows.length ? JSON.stringify(rows) : 'no change'}`);
 
-  if (error) return error;
+  if (error) return { problem: error };
   const problems = [...errors];
   if (missing.length) problems.push(`No price found for: ${missing.join(', ')}`);
-  return problems.join('; ');
+  return { problem: problems.join('; ') };
 }
 
 function sendAlert_(problems, ss) {
@@ -220,15 +230,40 @@ function sendAlert_(problems, ss) {
   MailApp.sendEmail(to, `Fuel tracker: could not retrieve prices (${ids})`, `${body}\n\nSheet: ${ss.getUrl()}`);
 }
 
-// Helpers end in _ so the editor's Run menu only lists track and setup.
+// Helpers end in _ so the editor's Run menu only lists the functions meant to be run.
+
+// Apps Script stops a run after 6 minutes, so a run with many tabs stops starting new
+// ones after this long, saves its place and schedules trackContinue to finish.
+const CHUNK_MS = 4 * 60 * 1000;
+const STATE_KEY = 'trackState';
 
 // Daily entry point (run by the trigger that setup() creates).
 function track() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
   const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  const problems = [];
+  run_({ today, next: 0, problems: [] });
+}
+
+// Picks up a run that track() didn't finish (scheduled by run_, not run by hand).
+function trackContinue() {
+  const saved = PropertiesService.getScriptProperties().getProperty(STATE_KEY);
+  if (saved) run_(JSON.parse(saved));
+}
+
+function run_(state) {
+  const started = Date.now();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const props = PropertiesService.getScriptProperties();
+  deleteTriggers_('trackContinue');
+  const sheets = ss.getSheets();
   let fetched = 0;
-  for (const sheet of ss.getSheets()) {
+  for (; state.next < sheets.length; state.next++) {
+    if (Date.now() - started > CHUNK_MS) {
+      props.setProperty(STATE_KEY, JSON.stringify(state));
+      ScriptApp.newTrigger('trackContinue').timeBased().after(60 * 1000).create();
+      console.log(`Paused at tab ${state.next + 1} of ${sheets.length}; continuing in a minute`);
+      return;
+    }
+    const sheet = sheets[state.next];
     migrateLayout_(sheet);
     const config = tabConfig_(sheet);
     if (!config) {
@@ -236,24 +271,59 @@ function track() {
       continue;
     }
     if (fetched++) Utilities.sleep(2000);
-    let message;
+    let result;
     try {
-      message = trackTab_(sheet, config, today);
+      result = trackTab_(sheet, config, state.today);
     } catch (e) {
-      message = e.message;
+      result = { problem: e.message };
     }
-    if (message) problems.push({ ...config, message });
+    if (result.problem) state.problems.push({ ...config, message: result.problem });
     // Stamped every run, so a day with no price changes doesn't look like a missed run.
     const checked = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd h:mm a');
-    sheet.getRange(1, 3).setValue(`Last checked: ${checked}${message ? ' (problem; see alert email)' : ''}`);
+    const suffix = result.problem ? ' (problem; see alert email)' : result.note ? ` (${result.note})` : '';
+    sheet.getRange(1, 3).setValue(`Last checked: ${checked}${suffix}`);
   }
-  if (problems.length) sendAlert_(problems, ss);
+  props.deleteProperty(STATE_KEY);
+  if (state.problems.length) sendAlert_(state.problems, ss);
+}
+
+function deleteTriggers_(handler) {
+  for (const t of ScriptApp.getProjectTriggers()) {
+    if (t.getHandlerFunction() === handler) ScriptApp.deleteTrigger(t);
+  }
+}
+
+// Adds a tab for every public airport AirNav lists in a state (two-letter code), named
+// "ID City" with the ID in A1. Airports that already have a tab are left alone, whether
+// their A1 says KMIC or MIC.
+function addStateAirports_(state) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const bare = id => id.toUpperCase().replace(/^K(?=[A-Z0-9]{3}$)/, '');
+  const have = new Set(ss.getSheets().map(tabConfig_).filter(Boolean).map(c => bare(c.id)));
+  const names = new Set(ss.getSheets().map(s => s.getName()));
+  const html = fetchHtml_(`https://www.airnav.com/airports/us/${state}`);
+  let added = 0;
+  for (const m of html.matchAll(/<tr><td><a href="\/airport\/([A-Z0-9]{3,4})">[\s\S]*?<\/td><td><\/td><td>([\s\S]*?)<\/td>/gi)) {
+    const id = m[1].toUpperCase();
+    const name = `${id} ${text_(m[2])}`.slice(0, 100);
+    if (have.has(bare(id)) || names.has(name)) continue;
+    const sheet = ss.insertSheet(name, ss.getNumSheets());
+    sheet.getRange(1, 1).setValue(id);
+    have.add(bare(id));
+    names.add(name);
+    added++;
+  }
+  console.log(`${state}: added ${added} tabs`);
+}
+
+// Run once by hand to add every public Minnesota airport.
+function addMinnesotaAirports() {
+  addStateAirports_('MN');
 }
 
 // Run once by hand: authorizes the script and installs the daily trigger.
 function setup() {
-  for (const t of ScriptApp.getProjectTriggers()) {
-    if (t.getHandlerFunction() === 'track') ScriptApp.deleteTrigger(t);
-  }
+  deleteTriggers_('track');
+  deleteTriggers_('trackContinue');
   ScriptApp.newTrigger('track').timeBased().everyDays(1).atHour(RUN_HOUR).create();
 }
