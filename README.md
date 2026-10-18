@@ -13,7 +13,9 @@ A row is added only when a price changes or can't be found. Days with no change 
 
 **To track a new airport:** add a tab and type the airport ID in A1. The tab name doesn't matter. It's picked up on the next daily run, or right away if you run `track` from the script editor.
 
-- **C1 is updated on every run**, even when no price changed, so you can see that the daily run happened. It also says "problem; see alert email" when that airport's prices couldn't be retrieved.
+**To add every public airport in Minnesota:** run `addMinnesotaAirports` from the script editor. It adds a tab named "ID City" (e.g. `KAIT Aitkin`) for each of the 135 airports AirNav lists, skipping any airport that already has a tab (`MIC` and `KMIC` count as the same). Running it again only adds airports that are new to AirNav's list. For another state, copy that function and change `'MN'`.
+
+- **C1 is updated on every run**, even when no price changed, so you can see that the daily run happened. It also says "problem; see alert email" when that airport's prices couldn't be retrieved, or "no prices listed on AirNav" for an airport that has never had a price (many small airports sell no fuel). Those airports get no log rows and no alerts until a price shows up.
 - **With no URL, or an airport page URL, every FBO is tracked.** That means every FBO listed under "FBO, Fuel Providers" on the airport's page; sponsored FBOs at other airports are left out. **To track only one seller, put its FBO page URL in B1.**
 - **Where the prices come from:** each FBO's own AirNav page when it shows prices, which gives full fuel names and exact prices like $10.921. Otherwise the price grid on the airport page is used, which has short names like `100LL` and rounds to cents. FBOs with a basic listing, like both of those at KBJI, have only the grid.
 - **Fuel types are found automatically.** Every fuel and service listed is logged: 100LL, Jet A, MOGAS and so on, as self (SS), full (FS) or assisted (AS) service.
@@ -34,8 +36,7 @@ One email per run lists every airport that had a problem. It goes to the Google 
 
 An airport is included when:
 - **the airport ID is unknown:** AirNav has no page for it.
-- **no FBOs are listed** on the airport's page.
-- **no prices are found:** the URL is wrong, the FBOs list no prices, or AirNav changed its page layout and `parse_()` or `parseGrid_()` needs adjusting.
+- **no FBOs are listed** or **no prices are found** at an airport that had prices before: the URL is wrong, the FBOs stopped listing prices, or AirNav changed its page layout and `parse_()` or `parseGrid_()` needs adjusting. An airport that has never had a price isn't alerted; see C1 above.
 - **AirNav returns an error**, even after 3 tries.
 - **a price that was logged before has disappeared.** If an FBO stops selling a fuel, delete that fuel's old rows to stop the alert.
 
@@ -47,12 +48,14 @@ Everything is already set up. To start fresh in another sheet:
 2. Run `setup` once and approve the permissions prompt. This installs the daily trigger.
 3. Run `track` to check that rows appear.
 
+**Long runs:** Apps Script stops a run after 6 minutes, and each airport takes a few seconds. After 4 minutes the run saves its place and schedules `trackContinue` to finish a minute later, repeating until every tab is checked. With 135 airports a run takes about 3 rounds, around 15 minutes in all. The alert email is sent once, at the end.
+
 **Changing the run time:** the run happens at about 8 AM Central. To change it, set `RUN_HOUR` in `Code.gs` (0–23, Central time) and run `setup` again.
 
 ## Development
 | File | Purpose |
 |---|---|
-| `Code.gs` | The script. `track()` is the daily entry point and `setup()` installs the trigger. Helper functions end in `_` so they're hidden from the editor's Run menu. |
+| `Code.gs` | The script. `track()` is the daily entry point, `trackContinue()` finishes a long run, `setup()` installs the trigger and `addMinnesotaAirports()` adds the tabs. Helper functions end in `_` so they're hidden from the editor's Run menu. |
 | `appsscript.json` | Manifest: time zone (America/Chicago) and permissions |
 | `.clasp.json` | Links this folder to the sheet's script for [clasp](https://github.com/google/clasp) |
 | `.claspignore` | Limits `clasp push` to `Code.gs` and `appsscript.json` |
