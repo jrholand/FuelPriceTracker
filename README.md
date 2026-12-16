@@ -18,7 +18,7 @@ A row is added only when a price changes or can't be found. Days with no change 
 - **C1 is updated on every run**, even when no price changed, so you can see that the daily run happened. It also says "problem; see alert email" when that airport's prices couldn't be retrieved, or "no prices listed on AirNav" for an airport that has never had a price (many small airports sell no fuel). Those airports get no log rows and no alerts until a price shows up.
 - **With no URL, or an airport page URL, every FBO is tracked.** That means every FBO listed under "FBO, Fuel Providers" on the airport's page; sponsored FBOs at other airports are left out. **To track only one seller, put its FBO page URL in B1.**
 - **Where the prices come from:** each FBO's own AirNav page when it shows prices, which gives full fuel names and exact prices like $10.921. Otherwise the price grid on the airport page is used, which has short names like `100LL` and rounds to cents. FBOs with a basic listing, like both of those at KBJI, have only the grid.
-- **Fuel types are found automatically.** Every fuel and service listed is logged: 100LL, Jet A, MOGAS and so on, as self (SS), full (FS) or assisted (AS) service.
+- **Fuel types are found automatically.** Every fuel and service listed is logged: 100LL, Jet A, MOGAS and so on, as self (SS), full (FS) or assisted (AS) service. AirNav's "Assisted/Self Service" is logged as AS.
 - **Tabs are skipped unless A1 holds an airport ID** (3–4 letters or digits), so you can keep notes or charts on other tabs.
 - **Tabs in the old layout are converted automatically**, keeping their price history. In the old layout, row 1 held the URL, row 2 the ID and row 3 the header.
 
@@ -28,7 +28,7 @@ A row is added only when a price changes or can't be found. Days with no change 
 - **`fbo`:** the fuel seller's name.
 - **`price_usd`:** the script formats this column as currency, with a third decimal shown only when AirNav lists one.
 - **`airnav_updated`:** the date AirNav shows for that price ("Reported …", "last reported on …" or "Updated …"). It's blank when AirNav doesn't show one.
-- **`note`:** why the row was added: `first price`, `changed from $X.XX`, or `price not found` with the reason.
+- **`note`:** why the row was added: `first price`, `changed from $X.XX`, `price found again`, `price not found` (AirNav stopped listing it) or `price not found: <reason>` (AirNav couldn't be read).
 - **Not-found rows** have a blank price and are skipped when comparing, so the next price is compared with the last real one.
 
 ## Alerts
@@ -38,7 +38,7 @@ An airport is included when:
 - **the airport ID is unknown:** AirNav has no page for it.
 - **no FBOs are listed** or **no prices are found** at an airport that had prices before: the URL is wrong, the FBOs stopped listing prices, or AirNav changed its page layout and `parse_()` or `parseGrid_()` needs adjusting. An airport that has never had a price isn't alerted; see C1 above.
 - **AirNav returns an error**, even after 3 tries.
-- **a price that was logged before has disappeared.** If an FBO stops selling a fuel, delete that fuel's old rows to stop the alert.
+- **a price that was logged before has disappeared**, for example because an FBO stopped selling a fuel or was renamed on AirNav (prices are tracked by FBO name, so a rename shows up as the old name's prices disappearing and the new name's appearing as `first price`). This alerts **once**: a `price not found` row is logged and that price isn't checked again unless it reappears, when it's logged as `price found again` or `changed from …`.
 
 Google may also email you if the script itself crashes. You can change that in the script editor under **Triggers**.
 

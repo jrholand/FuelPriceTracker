@@ -10,7 +10,7 @@ const ALERT_TO = ''; // blank = the Google account that owns the trigger
 const RUN_HOUR = 8;  // local hour (project time zone, America/Chicago)
 const HEADER_ROW = 2;
 const HEADER = ['date_checked', 'fbo', 'fuel', 'service', 'price_usd', 'airnav_updated', 'note'];
-const SERVICES = { self: 'SS', full: 'FS', assisted: 'AS' };
+const SERVICES = { self: 'SS', full: 'FS', assisted: 'AS', 'assisted/self': 'AS' };
 const DATE_RE = '(\\d{1,2}-[A-Za-z]{3}-\\d{4})';
 
 function text_(html) {
@@ -27,7 +27,7 @@ function parse_(html) {
   const page = text_(html).match(new RegExp(/(?:last reported on|Updated)\s+/.source + DATE_RE, 'i'));
   const prices = {};
   for (const tr of html.split(/<tr\b/i).slice(1)) {
-    const m = text_('<' + tr).match(/^(.{1,40}?)\s+(Self|Full|Assisted) service\s+\$(\d+\.\d{2,3})\b(.*)$/i);
+    const m = text_('<' + tr).match(/^(.{1,40}?)\s+(Assisted\/Self|Self|Full|Assisted) service\s+\$(\d+\.\d{2,3})\b(.*)$/i);
     if (!m) continue;
     const fuel = m[1], service = SERVICES[m[2].toLowerCase()];
     const reported = m[4].match(new RegExp(/Reported\s+/.source + DATE_RE, 'i'));
@@ -170,13 +170,18 @@ function migrateLayout_(sheet) {
   console.log(`${sheet.getName()}: moved to the new layout (ID in A1, URL in B1)`);
 }
 
-// Most recent price logged for each fbo|fuel|service on a tab, skipping "price not found" rows.
+// Most recent price logged for each fbo|fuel|service on a tab. A plain "price not found"
+// row (AirNav stopped listing it) marks it gone, so it's alerted once rather than daily;
+// rows for a failed fetch ("price not found: <reason>") are skipped.
 function lastPrices_(sheet) {
   const last = {};
   const n = sheet.getLastRow() - HEADER_ROW;
   if (n < 1) return last;
-  for (const [, fbo, fuel, service, price] of sheet.getRange(HEADER_ROW + 1, 1, n, 5).getValues()) {
-    if (fuel !== '' && price !== '') last[`${fbo}|${fuel}|${service}`] = { fbo, fuel, service, price: Number(price) };
+  for (const [, fbo, fuel, service, price, , note] of sheet.getRange(HEADER_ROW + 1, 1, n, HEADER.length).getValues()) {
+    const key = `${fbo}|${fuel}|${service}`;
+    if (fuel === '') continue;
+    if (price !== '') last[key] = { fbo, fuel, service, price: Number(price), gone: false };
+    else if (note === 'price not found' && last[key]) last[key].gone = true;
   }
   return last;
 }
@@ -192,24 +197,28 @@ function trackTab_(sheet, { url }, today) {
   sheet.getRange(HEADER_ROW + 1, HEADER.indexOf('price_usd') + 1, sheet.getMaxRows() - HEADER_ROW, 1)
     .setNumberFormat('$#,##0.00#');
   const prev = lastPrices_(sheet);
-  let prices = {}, errors = [], error = '';
+  let prices = {}, errors = [], error = '', reason = '';
   try {
     ({ prices, errors } = fetchPrices_(url));
   } catch (e) {
-    // Never had a price and AirNav lists none: nothing to log or alert.
-    if (e.noPrices && !Object.keys(prev).length) return { note: 'no prices listed on AirNav' };
-    error = e.message;
+    // AirNav lists no prices: treated like each logged price disappearing, not a failed fetch.
+    if (e.noPrices) reason = e.message;
+    else error = e.message;
   }
+  // Nothing listed now or still expected (never had a price, or all already alerted): stay quiet.
+  if (reason && !Object.values(prev).some(p => !p.gone)) return { note: 'no prices listed on AirNav' };
 
   const rows = [];
   const missing = [];
   for (const [key, p] of Object.entries(prices)) {
     const row = [today, p.fbo, p.fuel, p.service, Number(p.price), p.updated];
-    if (!prev[key]) rows.push([...row, 'first price']);
-    else if (prev[key].price !== Number(p.price)) rows.push([...row, `changed from ${money_(prev[key].price)}`]);
+    const was = prev[key];
+    if (!was) rows.push([...row, 'first price']);
+    else if (was.price !== Number(p.price)) rows.push([...row, `changed from ${money_(was.price)}`]);
+    else if (was.gone) rows.push([...row, 'price found again']);
   }
   for (const [key, p] of Object.entries(prev)) {
-    if (prices[key]) continue;
+    if (prices[key] || p.gone) continue;
     missing.push(`${p.fbo} ${p.fuel} (${p.service})`);
     rows.push([today, p.fbo, p.fuel, p.service, '', '', `price not found${error ? ': ' + error : ''}`]);
   }
@@ -219,7 +228,7 @@ function trackTab_(sheet, { url }, today) {
 
   if (error) return { problem: error };
   const problems = [...errors];
-  if (missing.length) problems.push(`No price found for: ${missing.join(', ')}`);
+  if (missing.length) problems.push(`No price found for: ${missing.join(', ')}${reason ? ` (${reason})` : ''}`);
   return { problem: problems.join('; ') };
 }
 
