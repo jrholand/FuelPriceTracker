@@ -170,9 +170,9 @@ function migrateLayout_(sheet) {
   console.log(`${sheet.getName()}: moved to the new layout (ID in A1, URL in B1)`);
 }
 
-// Most recent price logged for each fbo|fuel|service on a tab. A plain "price not found"
-// row (AirNav stopped listing it) marks it gone, so it's alerted once rather than daily;
-// rows for a failed fetch ("price not found: <reason>") are skipped.
+// Most recent price logged for each fbo|fuel|service on a tab. A "no longer listed" row
+// (or the older plain "price not found") marks it gone, so it's alerted once rather than
+// daily; rows for a failed fetch ("price not found: <reason>") are skipped.
 function lastPrices_(sheet) {
   const last = {};
   const n = sheet.getLastRow() - HEADER_ROW;
@@ -181,7 +181,7 @@ function lastPrices_(sheet) {
     const key = `${fbo}|${fuel}|${service}`;
     if (fuel === '') continue;
     if (price !== '') last[key] = { fbo, fuel, service, price: Number(price), gone: false };
-    else if (note === 'price not found' && last[key]) last[key].gone = true;
+    else if (last[key] && (note === 'price not found' || /no longer listed/i.test(note))) last[key].gone = true;
   }
   return last;
 }
@@ -209,7 +209,10 @@ function trackTab_(sheet, { url }, today) {
   if (reason && !Object.values(prev).some(p => !p.gone)) return { note: 'no prices listed on AirNav' };
 
   const rows = [];
-  const missing = [];
+  const missing = [], goneFbos = new Set();
+  // A failed FBO page fetch isn't a price disappearing: log it as a failure, not as gone.
+  const failure = error || errors[0];
+  const listed = new Set(Object.values(prices).map(p => p.fbo));
   for (const [key, p] of Object.entries(prices)) {
     const row = [today, p.fbo, p.fuel, p.service, Number(p.price), p.updated];
     const was = prev[key];
@@ -219,8 +222,15 @@ function trackTab_(sheet, { url }, today) {
   }
   for (const [key, p] of Object.entries(prev)) {
     if (prices[key] || p.gone) continue;
-    missing.push(`${p.fbo} ${p.fuel} (${p.service})`);
-    rows.push([today, p.fbo, p.fuel, p.service, '', '', `price not found${error ? ': ' + error : ''}`]);
+    if (failure) {
+      rows.push([today, p.fbo, p.fuel, p.service, '', '', `price not found: ${failure}`]);
+      continue;
+    }
+    // Every price for an FBO gone while others are listed: renamed or closed on AirNav.
+    const fboGone = listed.size > 0 && !listed.has(p.fbo);
+    if (fboGone) goneFbos.add(p.fbo);
+    else missing.push(`${p.fbo} ${p.fuel} (${p.service})`);
+    rows.push([today, p.fbo, p.fuel, p.service, '', '', fboGone ? 'FBO no longer listed on AirNav' : 'no longer listed on AirNav']);
   }
   if (error && !Object.keys(prev).length) rows.push([today, '', '', '', '', '', `price not found: ${error}`]);
   if (rows.length) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HEADER.length).setValues(rows);
@@ -228,7 +238,8 @@ function trackTab_(sheet, { url }, today) {
 
   if (error) return { problem: error };
   const problems = [...errors];
-  if (missing.length) problems.push(`No price found for: ${missing.join(', ')}${reason ? ` (${reason})` : ''}`);
+  if (goneFbos.size) problems.push(`No longer listed on AirNav (renamed or closed?): ${[...goneFbos].join(', ')}`);
+  if (missing.length) problems.push(`No longer listed on AirNav: ${missing.join(', ')}${reason ? ` (${reason})` : ''}`);
   return { problem: problems.join('; ') };
 }
 

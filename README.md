@@ -28,7 +28,7 @@ A row is added only when a price changes or can't be found. Days with no change 
 - **`fbo`:** the fuel seller's name.
 - **`price_usd`:** the script formats this column as currency, with a third decimal shown only when AirNav lists one.
 - **`airnav_updated`:** the date AirNav shows for that price ("Reported …", "last reported on …" or "Updated …"). It's blank when AirNav doesn't show one.
-- **`note`:** why the row was added: `first price`, `changed from $X.XX`, `price found again`, `price not found` (AirNav stopped listing it) or `price not found: <reason>` (AirNav couldn't be read).
+- **`note`:** why the row was added: `first price`, `changed from $X.XX`, `price found again`, `no longer listed on AirNav` (that FBO stopped listing that fuel), `FBO no longer listed on AirNav` (the FBO's name is gone from AirNav, usually renamed or closed) or `price not found: <reason>` (AirNav couldn't be read that day).
 - **Not-found rows** have a blank price and are skipped when comparing, so the next price is compared with the last real one.
 
 ## Alerts
@@ -38,7 +38,7 @@ An airport is included when:
 - **the airport ID is unknown:** AirNav has no page for it.
 - **no FBOs are listed** or **no prices are found** at an airport that had prices before: the URL is wrong, the FBOs stopped listing prices, or AirNav changed its page layout and `parse_()` or `parseGrid_()` needs adjusting. An airport that has never had a price isn't alerted; see C1 above.
 - **AirNav returns an error**, even after 3 tries.
-- **a price that was logged before has disappeared**, for example because an FBO stopped selling a fuel or was renamed on AirNav (prices are tracked by FBO name, so a rename shows up as the old name's prices disappearing and the new name's appearing as `first price`). This alerts **once**: a `price not found` row is logged and that price isn't checked again unless it reappears, when it's logged as `price found again` or `changed from …`.
+- **a price that was logged before has disappeared**, for example because an FBO stopped selling a fuel or was renamed on AirNav (prices are tracked by FBO name, so a rename shows up as the old name's prices disappearing and the new name's appearing as `first price`). This alerts **once**: a `no longer listed` row is logged and that price isn't checked again unless it reappears, when it's logged as `price found again` or `changed from …`. Keep those rows: deleting them makes the script expect the price again and re-alert. To tidy up a renamed FBO, delete all of the old name's rows instead.
 
 Google may also email you if the script itself crashes. You can change that in the script editor under **Triggers**.
 
